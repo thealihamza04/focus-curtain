@@ -1,9 +1,27 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Mode } from '../types'
+import type { Mode, Settings } from '../types'
 
 const isOn = atom({ plugin: 'focus-curtain', key: 'isOn' } as const, true)
+
+const DEFAULTS: Settings = { color: '#1e1e1e', delay: 10, image: 'default' }
+const settings = atom(
+  { plugin: 'focus-curtain', key: 'settings' } as const,
+  DEFAULTS,
+)
+
+// The side pane's id and its choices.
+const PANE = 'curtain-settings'
+const COLORS = [
+  { value: '#1e1e1e', label: 'Dark grey' },
+  { value: '#000000', label: 'Black' },
+  { value: '#14213d', label: 'Navy' },
+  { value: '#1b3a2f', label: 'Forest' },
+  { value: '#2d1b36', label: 'Plum' },
+  { value: '#f4efe6', label: 'Cream' },
+]
+const DELAYS = [5, 10, 15, 30, 60, 120]
 
 // Height of the band, in text rows: one, as compact as it gets.
 const ROWS = 1
@@ -27,6 +45,8 @@ const now = {
   // Raised at every change; a helper whose number is old gets stopped.
   generation: 0,
   hasSucceeded: false,
+  // The chat's title, as the app names it; the folder's name until it is known.
+  chatTitle: undefined as string | undefined,
 }
 
 const helper = ($: EngineInterface, ...args: string[]) => [
@@ -103,10 +123,22 @@ const run = async (
 
   try {
     const root = await $.session.root()
-    const title = root.split(/[\\/]/).filter(Boolean).pop() ?? 'Claude'
+    const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? 'Claude'
+    // A chat with no project sits in a folder named by date and id.
+    const title =
+      now.chatTitle ?? (/^scratch-\d{4}-/.test(folder) ? 'Claude' : folder)
+    const { transcriptPath } = await $.session.info()
+    const chosen = await read($, settings)
     const child = $.process.spawn({
-      argv: helper($, '-Mode', mode),
-      env: { CLAUDE_SS_TITLE: title, CLAUDE_SS_QUESTION: asked },
+      argv: helper($, '-IdleSeconds', String(chosen.delay), '-Mode', mode),
+      env: {
+        CLAUDE_SS_TITLE: title,
+        // The helper reads the chat's saved name here, which wins over this.
+        CLAUDE_SS_TRANSCRIPT: transcriptPath,
+        CLAUDE_SS_QUESTION: asked,
+        CLAUDE_SS_COLOR: chosen.color,
+        CLAUDE_SS_IMAGE: chosen.image,
+      },
     })
 
     // The helper's lines are read only to keep it running.
@@ -114,7 +146,6 @@ const run = async (
       if (mine !== now.generation) {
         break
       }
-
     }
   } catch (error) {
     $.ui.toast(`Focus Curtain could not start: ${String(error)}`)
@@ -131,7 +162,8 @@ const apply = async ($: EngineInterface) => {
         : null
 
   const asked = wanted === 'gradient' ? question() : ''
-  const showing = wanted === null ? null : `${wanted}\n${asked}`
+  const chosen = JSON.stringify(await read($, settings))
+  const showing = wanted === null ? null : `${wanted}\n${chosen}\n${asked}`
 
   if (showing === now.showing) {
     return
@@ -160,6 +192,51 @@ const turnOn = async ($: EngineInterface, value: boolean) => {
   await apply($)
 }
 
+const save = async ($: EngineInterface, change: Partial<Settings>) => {
+  await update($, settings, old => ({ ...old, ...change }))
+  await $.store.set('settings', await read($, settings))
+  await apply($)
+}
+
+const saveColor = async ($: EngineInterface, typed: string) => {
+  const hex = typed.trim().replace(/^#?/, '#').toLowerCase()
+
+  if (/^#[0-9a-f]{6}$/.test(hex)) {
+    await save($, { color: hex })
+  } else {
+    $.ui.toast('Type a colour as six hex digits, such as #14213d')
+  }
+}
+
+const saveImagePath = async ($: EngineInterface, typed: string) => {
+  // "Copy as path" in Windows wraps the path in quotes.
+  const path = typed.trim().replace(/^"|"$/g, '')
+
+  if (path) {
+    await save($, { image: path })
+  }
+}
+
+// Opens the Windows file dialog; nothing changes if it is closed.
+const browse = async ($: EngineInterface) => {
+  try {
+    const { stdout } = await $.process.run(helper($, '-Mode', 'pick'), {
+      timeoutMs: 600_000,
+    })
+    await saveImagePath($, stdout)
+  } catch (error) {
+    $.ui.toast(`Focus Curtain could not open the file dialog: ${String(error)}`)
+  }
+}
+
+const openSettings = async ($: EngineInterface) => {
+  const { isPlaced } = await $.ui.open({ id: PANE, title: 'Focus Curtain' })
+
+  if (!isPlaced) {
+    $.ui.toast('Focus Curtain settings cannot be shown here')
+  }
+}
+
 export const register: Register = on => {
   Object.assign(now, {
     status: 'idle',
@@ -173,10 +250,12 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const stored = await $.store.get('isOn')
     await update($, isOn, () => stored !== false)
+    const saved = (await $.store.get('settings')) as Partial<Settings> | undefined
+    await update($, settings, () => ({ ...DEFAULTS, ...saved }))
     await $.command.register({
       name: 'curtain',
-      description: 'Turn Focus Curtain and its sounds on or off',
-      argumentHint: '[on|off]',
+      description: 'Turn Focus Curtain on or off, or open its settings',
+      argumentHint: '[on|off|settings]',
       immediate: true,
     })
 
@@ -185,6 +264,13 @@ export const register: Register = on => {
 
   on('command.run', { command: 'curtain' }, async ($, e) => {
     const word = e.args.trim().toLowerCase()
+
+    if (word === 'settings') {
+      await openSettings($)
+
+      return { text: 'Focus Curtain settings opened.' }
+    }
+
     const value =
       word === 'on' ? true : word === 'off' ? false : !(await read($, isOn))
     await turnOn($, value)
@@ -228,6 +314,27 @@ export const register: Register = on => {
     }
   })
 
+  // The chat's title rides on these two; it can change as the chat goes on.
+  const noteTitle = (title: string | undefined) => {
+    const clean = title?.trim()
+
+    if (clean) {
+      now.chatTitle = clean
+    }
+  }
+
+  on('classic.SessionStart', ($, e, next) => {
+    noteTitle(e.session_title)
+
+    return next(e)
+  })
+
+  on('classic.UserPromptSubmit', ($, e, next) => {
+    noteTitle(e.session_title)
+
+    return next(e)
+  })
+
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       now.hasSucceeded = false
@@ -256,6 +363,119 @@ export const register: Register = on => {
     now.generation += 1
 
     return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
+    // The phone app has no use for a Windows-only curtain's settings.
+    if (e.surface === 'mobile') {
+      return next(e)
+    }
+
+    const { Box, Button, Input, Text } = $.ui.resolve(e)
+    const chosen = await read($, settings)
+    const isOwnColor = !COLORS.some(c => c.value === chosen.color)
+    const isOwnImage = chosen.image !== 'default' && chosen.image !== 'none'
+    const colors = isOwnColor
+      ? [...COLORS, { value: chosen.color, label: chosen.color }]
+      : COLORS
+    const images = [
+      { value: 'default', label: 'Gradient' },
+      { value: 'none', label: 'Plain colour' },
+      ...(isOwnImage ? [{ value: chosen.image, label: 'My picture' }] : []),
+    ]
+    // One card per setting: its name, what it changes, then the choices.
+    const card = {
+      flexDirection: 'column',
+      borderStyle: 'round',
+      borderColor: '#3a3a3a',
+      paddingX: 1,
+      rowGap: 1,
+    } as const
+    const row = { flexWrap: 'wrap', columnGap: 1, rowGap: 1 } as const
+
+    return (
+      <Box flexDirection="column" rowGap={1} paddingX={1}>
+        <Box {...card}>
+          <Box flexDirection="column">
+            <Text weight="semibold">Screen colour</Text>
+            <Text size="footnote" dimColor>
+              Behind the title while Claude works
+            </Text>
+          </Box>
+          <Box {...row}>
+            {colors.map(c => (
+              <Button
+                key={`color-${c.value}`}
+                label={c.label}
+                variant={c.value === chosen.color ? 'primary' : 'secondary'}
+                onPress={() => save($, { color: c.value })}
+              >
+                <Text backgroundColor={c.value}>{'    '}</Text>
+                <Text> {c.label}</Text>
+              </Button>
+            ))}
+          </Box>
+          <Input
+            key="hex"
+            placeholder="Hex, e.g. #14213d"
+            onSubmit={value => saveColor($, value)}
+          />
+        </Box>
+
+        <Box {...card}>
+          <Box flexDirection="column">
+            <Text weight="semibold">Drop after</Text>
+            <Text size="footnote" dimColor>
+              Time without mouse or keyboard
+            </Text>
+          </Box>
+          <Box {...row}>
+            {DELAYS.map(seconds => (
+              <Button
+                key={`delay-${seconds}`}
+                label={seconds < 60 ? `${seconds}s` : `${seconds / 60}m`}
+                variant={seconds === chosen.delay ? 'primary' : 'secondary'}
+                onPress={() => save($, { delay: seconds })}
+              />
+            ))}
+          </Box>
+        </Box>
+
+        <Box {...card}>
+          <Box flexDirection="column">
+            <Text weight="semibold">Question background</Text>
+            <Text size="footnote" dimColor>
+              Behind what Claude asks you
+            </Text>
+          </Box>
+          <Box {...row}>
+            {images.map((image, at) => (
+              <Button
+                key={at === 2 ? 'image-own' : `image-${image.value}`}
+                label={image.label}
+                variant={image.value === chosen.image ? 'primary' : 'secondary'}
+                onPress={() => save($, { image: image.value })}
+              />
+            ))}
+          </Box>
+          {isOwnImage && (
+            <Text size="footnote" dimColor wrap="truncate-start">
+              {chosen.image}
+            </Text>
+          )}
+          <Box {...row}>
+            <Button key="browse" onPress={() => browse($)}>
+              Choose a picture...
+            </Button>
+          </Box>
+          <Input
+            key="path"
+            placeholder="Or paste a file path"
+            onSubmit={value => saveImagePath($, value)}
+          />
+        </Box>
+      </Box>
+    )
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -302,7 +522,14 @@ export const register: Register = on => {
               {NAME}
             </Text>
           </Box>
-          <Box flexShrink={0} marginLeft={1}>
+          <Box flexShrink={0} marginLeft={1} columnGap={1}>
+            <Button
+              key="settings"
+              label="Settings"
+              onPress={() => openSettings($)}
+            >
+              <Text>{'⚙'}</Text>
+            </Button>
             <Button key="toggle" onPress={() => turnOn($, !value)}>
               <Text
                 weight="semibold"

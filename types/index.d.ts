@@ -1,7 +1,14 @@
 declare module 'claude-code' {
   interface PluginState {
-    'focus-curtain': { isOn: boolean }
+    'focus-curtain': {
+      isOn: boolean
+      settings: { color: string; delay: number; image: string }
+    }
   }
 }
 
 export type Mode = 'screensaver' | 'gradient'
+
+// color: the working screen, '#rrggbb'. delay: quiet seconds before the
+// curtain drops. image: behind a question; 'default', 'none' or a file path.
+export type Settings = { color: string; delay: number; image: string }

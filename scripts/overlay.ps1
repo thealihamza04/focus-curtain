@@ -2,9 +2,11 @@
 #   -Mode screensaver : dark on every monitor with the project title, once idle
 #   -Mode gradient    : the question screen on every monitor, at once
 #   -Mode sound       : plays -Sound and exits
+#   -Mode pick        : asks for a picture file, prints its path and exits
+# CLAUDE_SS_COLOR is the working screen's colour; CLAUDE_SS_IMAGE is 'default', 'none' or a picture's path.
 # The title is read from CLAUDE_SS_TITLE, the question from CLAUDE_SS_QUESTION. -TestSeconds and -Snapshot are for testing.
 param(
-    [ValidateSet('screensaver', 'gradient', 'sound')][string]$Mode = 'screensaver',
+    [ValidateSet('screensaver', 'gradient', 'sound', 'pick')][string]$Mode = 'screensaver',
     [string]$Sound = '',
     [int]$IdleSeconds = 10,
     [int]$TestSeconds = 0,
@@ -14,6 +16,21 @@ $ErrorActionPreference = 'Stop'
 
 if ($Mode -eq 'sound') {
     (New-Object System.Media.SoundPlayer $Sound).PlaySync()
+    exit 0
+}
+
+if ($Mode -eq 'pick') {
+    Add-Type -AssemblyName System.Windows.Forms
+    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+    # An invisible topmost owner keeps the dialog in front of the Claude window.
+    $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }
+    $owner.Show()
+    $dialog = New-Object System.Windows.Forms.OpenFileDialog -Property @{
+        Title = 'Picture for the question screen'
+        Filter = 'Pictures|*.png;*.jpg;*.jpeg;*.bmp;*.gif'
+    }
+    if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::WriteLine($dialog.FileName) }
+    $owner.Close()
     exit 0
 }
 
@@ -51,6 +68,11 @@ public static class Overlay
         public bool Asking;
         // Seconds since this cover appeared.
         public float Age;
+        // The picture behind a question, and the ink that reads on it.
+        public static Image Backdrop;
+        public static Color Plain = Color.FromArgb(30, 30, 30);
+        public static bool LightPicture;
+        static Color ink = Color.White;
 
         public Cover()
         {
@@ -69,6 +91,31 @@ public static class Overlay
             get { CreateParams p = base.CreateParams; p.ExStyle |= 0x80; return p; } // not in Alt+Tab
         }
 
+        public static bool IsLight(Color c)
+        {
+            return 0.299 * c.R + 0.587 * c.G + 0.114 * c.B > 140;
+        }
+
+        // Reads the colour and picture the person chose. A bad value keeps the default.
+        public static void Style(string colour, string picture)
+        {
+            try { if (!string.IsNullOrEmpty(colour)) Plain = ColorTranslator.FromHtml(colour); } catch (Exception) { }
+            if (string.IsNullOrEmpty(picture) || !System.IO.File.Exists(picture)) return;
+            try
+            {
+                Backdrop = Image.FromFile(picture);
+                // The average of a tiny copy says which ink will read on it.
+                using (Bitmap tiny = new Bitmap(Backdrop, 8, 8))
+                {
+                    int r = 0, gr = 0, b = 0;
+                    for (int x = 0; x < 8; x++)
+                        for (int y = 0; y < 8; y++) { Color c = tiny.GetPixel(x, y); r += c.R; gr += c.G; b += c.B; }
+                    LightPicture = IsLight(Color.FromArgb(r / 64, gr / 64, b / 64));
+                }
+            }
+            catch (Exception) { Backdrop = null; }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
@@ -76,7 +123,18 @@ public static class Overlay
             if (area.Width < 1 || area.Height < 1) return;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Color.FromArgb(30, 30, 30));
+            g.Clear(Plain);
+            // Dark words on a light colour, white on a dark one.
+            ink = IsLight(Plain) ? Color.FromArgb(30, 30, 30) : Color.White;
+            if (Asking && Backdrop != null)
+            {
+                // Fills the screen, cropped at the edges rather than stretched.
+                float scale = Math.Max(area.Width / (float)Backdrop.Width, area.Height / (float)Backdrop.Height);
+                float w = Backdrop.Width * scale, h = Backdrop.Height * scale;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(Backdrop, (area.Width - w) / 2f, (area.Height - h) / 2f, w, h);
+                ink = LightPicture ? Color.FromArgb(30, 30, 30) : Color.White;
+            }
             float titleSize = Math.Max(24f, Math.Min(area.Width, area.Height) / 11f);
             if (!Asking)
             {
@@ -98,7 +156,7 @@ public static class Overlay
         static void DrawFitted(Graphics g, string text, float size, RectangleF room, StringAlignment across)
         {
             using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
-            using (Brush ink = new SolidBrush(Color.White))
+            using (Brush ink = new SolidBrush(Cover.ink))
             {
                 format.Alignment = across;
                 format.LineAlignment = StringAlignment.Center;
@@ -143,7 +201,7 @@ public static class Overlay
             float room = box.Height - 120f * unit;
 
             using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
-            using (Brush ink = new SolidBrush(Color.White))
+            using (Brush ink = new SolidBrush(Cover.ink))
             {
                 format.FormatFlags = StringFormatFlags.LineLimit;
                 format.Trimming = StringTrimming.EllipsisWord;
@@ -308,9 +366,11 @@ public static class Overlay
         Console.WriteLine("hidden");
     }
 
-    public static void Run(string mode, string title, string question, int idleSeconds, int parentId, int testSeconds, string snapshot, string fonts)
+    public static void Run(string mode, string title, string question, int idleSeconds, int parentId, int testSeconds, string snapshot, string fonts, string colour, string picture)
     {
         Type.Load(fonts);
+        // The picture is for the question screen only.
+        Cover.Style(colour, mode == "gradient" ? picture : "");
         if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();
         bool gradient = mode == "gradient";
         EventWaitHandle waiting = gradient ? new EventWaitHandle(false, EventResetMode.ManualReset, WaitingFlag) : null;
@@ -381,4 +441,33 @@ public static class Overlay
 $title = $env:CLAUDE_SS_TITLE
 if (-not $title) { $title = 'Claude' }
 $question = [string]$env:CLAUDE_SS_QUESTION
-[Overlay]::Run($Mode, $title, $question, $IdleSeconds, $parentId, $TestSeconds, $Snapshot, (Join-Path $PSScriptRoot '..\fonts'))
+
+# The chat's name is saved in its history file, one line each time it changes.
+# A name the person or app set wins over a generated one; the last one counts.
+$history = [string]$env:CLAUDE_SS_TRANSCRIPT
+if ($history) {
+    try {
+        $full = [IO.Path]::GetFullPath($history.Replace('/', [IO.Path]::DirectorySeparatorChar))
+    } catch { $full = $history }
+    try {
+        # The prefix lets a path longer than 260 characters open.
+        if ($full.Length -ge 248) { $full = ([string][char]92 * 2) + '?' + [char]92 + $history.Replace('/', [IO.Path]::DirectorySeparatorChar) }
+        $stream = New-Object IO.FileStream($full, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        $reader = New-Object IO.StreamReader($stream, [Text.Encoding]::UTF8)
+        $named = ''
+        $generated = ''
+        while ($null -ne ($line = $reader.ReadLine())) {
+            if ($line.StartsWith('{"type":"custom-title"')) { $named = $line }
+            elseif ($line.StartsWith('{"type":"ai-title"')) { $generated = $line }
+        }
+        $reader.Close()
+        $found = if ($named) { ($named | ConvertFrom-Json).customTitle } elseif ($generated) { ($generated | ConvertFrom-Json).aiTitle }
+        if ($found) { $title = [string]$found }
+    } catch {}
+}
+if ($env:CLAUDE_SS_SHOWTITLE) { [Console]::WriteLine('title ' + $title) }
+$picture = [string]$env:CLAUDE_SS_IMAGE
+if (-not $picture -or $picture -eq 'default') { $picture = Join-Path $PSScriptRoot ('..' + [IO.Path]::DirectorySeparatorChar + 'assets' + [IO.Path]::DirectorySeparatorChar + 'question-background.png') }
+elseif ($picture -eq 'none') { $picture = '' }
+
+[Overlay]::Run($Mode, $title, $question, $IdleSeconds, $parentId, $TestSeconds, $Snapshot, (Join-Path $PSScriptRoot '..\fonts'), $env:CLAUDE_SS_COLOR, $picture)

@@ -12,11 +12,13 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   const started: string[] = []
   const sounds: string[] = []
   const asked: string[] = []
+  const runs: string[] = []
   const clock = mock.clock(on)
   mock.store(on)
   on('command.register', () => ({ value: { command: 'curtain' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: 'C:\\work\\my-project' }))
+  on('session.info', () => ({ value: { transcriptPath: 'chat.jsonl' } }))
   on('session.state', (_, e) => ({ status: e.status }))
   on('turn.complete', () => ({ text: '' }))
   on('process.run', (_, e) => {
@@ -27,12 +29,15 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   on('process.spawn', async function* (_, e) {
     started.push(`${e.argv[e.argv.length - 1]} ${e.env?.CLAUDE_SS_TITLE}`)
     asked.push(e.env?.CLAUDE_SS_QUESTION ?? '')
+    runs.push(
+      `${e.argv.at(-3)} ${e.env?.CLAUDE_SS_COLOR} ${e.env?.CLAUDE_SS_IMAGE}`,
+    )
     yield { stream: 'stdout' as const, text: 'p 40\r\n' }
 
     return { value: { code: 0, signal: null } }
   })
 
-  return { started, sounds, asked, clock }
+  return { started, sounds, asked, runs, clock }
 }
 
 const finished = {
@@ -52,6 +57,41 @@ test('busy shows the screensaver, waiting the gradient', async ($, on) => {
 
   expect(started).toEqual(['screensaver my-project', 'gradient my-project'])
   expect(sounds).toEqual(['attention.wav'])
+})
+
+test('settings reach the screen and are remembered', async ($, on) => {
+  const { runs, clock } = world(on)
+
+  const pane = await $.ui.mount({
+    plugin: 'focus-curtain',
+    component: 'Pane',
+    requestId: 'curtain-settings',
+    surface: 'desktop',
+    props: {},
+  })
+  await pane.press({ key: 'delay-30' })
+  await pane.press({ key: 'color-#14213d' })
+  await pane.press({ key: 'image-none' })
+  await pane.unmount()
+
+  await $.session.state({ status: 'busy' })
+  await clock.settle()
+
+  expect(runs).toEqual(['30 #14213d none'])
+})
+
+test('the screen shows the chat title once it is known', async ($, on) => {
+  const { started, clock } = world(on)
+  on('classic.UserPromptSubmit', () => ({}))
+
+  await $.classic.UserPromptSubmit({
+    prompt: 'hi',
+    session_title: 'Claude mod with screensaver UI',
+  })
+  await $.session.state({ status: 'busy' })
+  await clock.settle()
+
+  expect(started).toEqual(['screensaver Claude mod with screensaver UI'])
 })
 
 test('the gradient carries the question Claude asked', async ($, on) => {
