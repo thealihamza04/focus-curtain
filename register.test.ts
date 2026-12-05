@@ -1,0 +1,147 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const BAND = {
+  plugin: 'focus-curtain',
+  component: 'AbovePrompt',
+  requestId: 'focus-curtain',
+  props: { hasSurvey: false, bodyColumns: 80 },
+} as const
+
+// Stands for the engine: records which helper runs the mod asks for.
+const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
+  const started: string[] = []
+  const sounds: string[] = []
+  const asked: string[] = []
+  const clock = mock.clock(on)
+  mock.store(on)
+  on('command.register', () => ({ value: { command: 'curtain' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: 'C:\\work\\my-project' }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('turn.complete', () => ({ text: '' }))
+  on('process.run', (_, e) => {
+    sounds.push(e.argv[e.argv.length - 1]!.split('/').pop()!)
+
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  on('process.spawn', async function* (_, e) {
+    started.push(`${e.argv[e.argv.length - 1]} ${e.env?.CLAUDE_SS_TITLE}`)
+    asked.push(e.env?.CLAUDE_SS_QUESTION ?? '')
+    yield { stream: 'stdout' as const, text: 'p 40\r\n' }
+
+    return { value: { code: 0, signal: null } }
+  })
+
+  return { started, sounds, asked, clock }
+}
+
+const finished = {
+  reason: 'answer',
+  answer: 'done',
+  turnId: 't1',
+  durationMs: 1,
+} as const
+
+test('busy shows the screensaver, waiting the gradient', async ($, on) => {
+  const { started, sounds, clock } = world(on)
+
+  await $.session.state({ status: 'busy' })
+  await clock.settle()
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  await clock.settle()
+
+  expect(started).toEqual(['screensaver my-project', 'gradient my-project'])
+  expect(sounds).toEqual(['attention.wav'])
+})
+
+test('the gradient carries the question Claude asked', async ($, on) => {
+  const { asked, clock } = world(on)
+  // The call stays open while the person is deciding.
+  on('tool.call', async () => {
+    await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+    await clock.settle()
+
+    return { result: {} }
+  })
+
+  await $.tool.call({
+    tool: 'AskUserQuestion',
+    questions: [
+      {
+        question: 'Tea or coffee?',
+        header: 'Drink',
+        multiSelect: false,
+        options: [
+          { label: 'Tea', description: '' },
+          { label: 'Coffee', description: '' },
+        ],
+      },
+    ],
+  })
+
+  expect(asked).toEqual(['Tea or coffee?\n\n• Tea\n• Coffee'])
+})
+
+test('a finished task chimes once the session is idle', async ($, on) => {
+  const { sounds, clock } = world(on)
+
+  await $.session.state({ status: 'busy' })
+  await $.turn.complete(finished)
+  await clock.settle()
+  expect(sounds).toEqual([])
+
+  await $.session.state({ status: 'idle' })
+  await clock.settle()
+  expect(sounds).toEqual(['success.wav'])
+})
+
+test('an interrupted task is silent', async ($, on) => {
+  const { sounds, clock } = world(on)
+
+  await $.session.state({ status: 'busy' })
+  await $.turn.complete({ ...finished, reason: 'aborted' })
+  await $.session.state({ status: 'idle' })
+  await clock.settle()
+
+  expect(sounds).toEqual([])
+})
+
+test('the band fills while the curtain is on its way', async ($, on) => {
+  const { clock } = world(on)
+
+  await $.session.state({ status: 'busy' })
+  await clock.settle()
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    expect(await ui.find({ key: 'fill' })).toBeDefined()
+    await ui.unmount()
+  }
+
+  await $.session.state({ status: 'idle' })
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ key: 'fill' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the button turns it off, on every surface', async ($, on) => {
+  const { started, sounds, clock } = world(on)
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...BAND, surface })
+    await ui.press({ key: 'toggle' })
+    await ui.unmount()
+  }
+
+  // Two presses: off, then on again. A third leaves it off.
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await ui.press({ key: 'toggle' })
+  await ui.unmount()
+
+  await $.session.state({ status: 'busy' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await clock.settle()
+
+  expect(started).toEqual([])
+  expect(sounds).toEqual([])
+})

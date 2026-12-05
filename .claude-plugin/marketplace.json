@@ -1,0 +1,5 @@
+{
+  "name": "focus-curtain",
+  "owner": { "name": "thealihamza04" },
+  "plugins": [{ "name": "focus-curtain", "source": "./" }]
+}
