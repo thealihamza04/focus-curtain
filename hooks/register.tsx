@@ -4,14 +4,9 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Mode } from '../types'
 
 const isOn = atom({ plugin: 'focus-curtain', key: 'isOn' } as const, true)
-// 0 to 100 while the curtain is on its way down; null when it is not.
-const fill = atom(
-  { plugin: 'focus-curtain', key: 'fill' } as const,
-  null,
-)
 
-// Height of the band, in text rows: enough for the button.
-const ROWS = 2
+// Height of the band, in text rows: one, as compact as it gets.
+const ROWS = 1
 
 const NAME = 'Focus Curtain'
 // The colours of the band's design.
@@ -20,7 +15,6 @@ const MINT = '#96f2d7'
 const GREEN = '#69db7c'
 const PINK = '#fcc2d7'
 const RED = '#fa5252'
-const YELLOW = '#ffd43b'
 
 // What this session is doing now; a reload starts it over.
 const now = {
@@ -115,16 +109,12 @@ const run = async (
       env: { CLAUDE_SS_TITLE: title, CLAUDE_SS_QUESTION: asked },
     })
 
-    for await (const { text } of child) {
+    // The helper's lines are read only to keep it running.
+    for await (const _ of child) {
       if (mine !== now.generation) {
         break
       }
 
-      const percent = [...text.matchAll(/^p (\d+)/gm)].pop()?.[1]
-
-      if (percent !== undefined && Number(percent) !== (await read($, fill))) {
-        await update($, fill, () => Number(percent))
-      }
     }
   } catch (error) {
     $.ui.toast(`Focus Curtain could not start: ${String(error)}`)
@@ -148,7 +138,6 @@ const apply = async ($: EngineInterface) => {
   }
 
   now.showing = showing
-  await update($, fill, () => null)
   now.generation += 1
   const mine = now.generation
 
@@ -276,48 +265,13 @@ export const register: Register = on => {
 
     const { Box, Button, Text } = $.ui.resolve(e)
     const value = await read($, isOn)
-    const filled = await read($, fill)
-    // 0 to 100: the colour runs left to right until the curtain drops.
-    const level = value && filled !== null ? filled : 0
-    // Off is pink, ready is mint, and on the way down it is plain with yellow.
-    const isFilling = value && filled !== null
-    const background = !value ? PINK : isFilling ? undefined : MINT
-    const chip = !value ? RED : isFilling ? undefined : GREEN
+    // A still band: mint while on, pink while off. No fill animation.
+    const background = value ? MINT : PINK
+    const chip = value ? GREEN : RED
 
     // The desktop app pads its card around the band; the colour layer reaches
     // out over that padding so it meets the card's edges.
-    const isDesktop = e.surface === 'desktop'
-    const bleed = isDesktop ? { x: -1.5, y: -0.6 } : { x: 0, y: 0 }
-
-    // The colour layer's height in rows. The animated fill is told it outright:
-    // a percentage of it comes to nothing inside a Client.
-    const height = ROWS - 2 * bleed.y
-
-    // The terminal and desktop app animate the fill between reports, and draw
-    // the name with it so it stays readable as the yellow passes under it.
-    const isAnimated = e.surface === 'terminal' || e.surface === 'desktop'
-    let water = <Box width={`${level}%`} height="100%" backgroundColor={YELLOW} />
-
-    if (e.surface === 'terminal' || e.surface === 'desktop') {
-      const { Client } = $.ui.resolve(e)
-      water = (
-        <Client
-          key="fill"
-          module="./water.tsx"
-          props={{
-            level,
-            name: NAME,
-            textLeft: 1 - bleed.x,
-            // A proportional face runs a little narrower than a cell a letter.
-            charWidth: isDesktop ? 0.95 : 1,
-            height,
-            isRounded: isDesktop,
-          }}
-          width="100%"
-          height={height}
-        />
-      )
-    }
+    const bleed = e.surface === 'desktop' ? { x: -1.5, y: -0.4 } : { x: 0, y: 0 }
 
     // Two stacked layers over a spacer that sets the height. The colour is
     // drawn first, so the name and button sit on top of it.
@@ -332,9 +286,7 @@ export const register: Register = on => {
           left={bleed.x}
           right={bleed.x}
           backgroundColor={background}
-        >
-          {isFilling && water}
-        </Box>
+        />
         <Box
           position="absolute"
           top={0}
@@ -346,21 +298,15 @@ export const register: Register = on => {
           alignItems="center"
         >
           <Box flexShrink={1}>
-            {!(isFilling && isAnimated) && (
-              <Text
-                weight="semibold"
-                color={isFilling ? undefined : INK}
-                wrap="truncate-end"
-              >
-                {NAME}
-              </Text>
-            )}
+            <Text weight="semibold" color={INK} wrap="truncate-end">
+              {NAME}
+            </Text>
           </Box>
           <Box flexShrink={0} marginLeft={1}>
             <Button key="toggle" onPress={() => turnOn($, !value)}>
               <Text
                 weight="semibold"
-                color={chip === undefined ? undefined : INK}
+                color={INK}
                 backgroundColor={chip}
               >
                 {value ? '  ON  ' : '  OFF  '}

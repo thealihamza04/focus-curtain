@@ -1,6 +1,6 @@
 declare module 'claude-code' {
   interface PluginState {
-    'focus-curtain': { isOn: boolean; fill: number | null }
+    'focus-curtain': { isOn: boolean }
   }
 }
 

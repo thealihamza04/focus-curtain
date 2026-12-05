@@ -106,7 +106,7 @@ test('an interrupted task is silent', async ($, on) => {
   expect(sounds).toEqual([])
 })
 
-test('the band fills while the curtain is on its way', async ($, on) => {
+test('the band stays still while the curtain is on its way', async ($, on) => {
   const { clock } = world(on)
 
   await $.session.state({ status: 'busy' })
@@ -114,14 +114,10 @@ test('the band fills while the curtain is on its way', async ($, on) => {
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect(await ui.find({ key: 'fill' })).toBeDefined()
+    expect(await ui.find({ key: 'fill' })).toBeUndefined()
+    expect(await ui.find({ key: 'toggle' })).toBeDefined()
     await ui.unmount()
   }
-
-  await $.session.state({ status: 'idle' })
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  expect(await ui.find({ key: 'fill' })).toBeUndefined()
-  await ui.unmount()
 })
 
 test('the button turns it off, on every surface', async ($, on) => {

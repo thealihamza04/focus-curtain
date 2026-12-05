@@ -6,7 +6,7 @@ A Claude Code mod for **Windows** that tells you what Claude is doing without yo
 - **Needs your input:** the screen shows the project title and Claude's question, with an attention chime.
 - **Done:** a success chime.
 - Moving the mouse or typing clears the screen. It returns after 10 quiet seconds.
-- A band above the prompt box fills as the curtain approaches, and has an ON/OFF button. `/curtain on` and `/curtain off` do the same.
+- A compact band above the prompt box shows whether it is on (green) or off (pink), with an ON/OFF button. `/curtain on` and `/curtain off` do the same.
 
 ## Install
 
