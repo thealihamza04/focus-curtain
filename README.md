@@ -1,6 +1,6 @@
 # Focus Curtain
 
-A Claude Code mod for **Windows** that tells you what Claude is doing without you watching the chat.
+A Claude Code mod for **Windows and Linux** that tells you what Claude is doing without you watching the chat.
 
 - **Working:** after 10 seconds with no mouse or keyboard input, every monitor shows only the chat's title on a plain dark screen.
 - **Needs your input:** the screen shows the title and Claude's question over a background picture, with an attention chime.
@@ -36,6 +36,13 @@ In the desktop app, where `/plugin` does not run: click **+** next to the prompt
 
 ## What it runs
 
-The mod starts `scripts/overlay.ps1` with Windows PowerShell to draw the full-screen windows and play the two sounds in `sounds/`. The script reads how long the computer has been idle, and reads the chat's history file on your computer to find the chat's name. If you choose your own background, it opens that picture. It uses no network.
+**Windows:** the mod starts `scripts/overlay.ps1` with Windows PowerShell to draw the full-screen windows and play the two sounds in `sounds/`. If your PowerShell execution policy blocks local scripts, the screen and sounds will not work.
 
-If your PowerShell execution policy blocks local scripts, the screen and sounds will not work.
+**Linux:** the mod starts `scripts/overlay.py` with `python3`. It needs:
+
+- `python3` with PyGObject and GTK 3 (Debian/Ubuntu: `python3-gi gir1.2-gtk-3.0`; Fedora: `python3-gobject gtk3`; Arch: `python-gobject gtk3`). These come with most GNOME desktops.
+- A sound player: one of `paplay`, `pw-play`, `aplay`, `ffplay`, `mpv` or `play`.
+- Idle time, from one of: GNOME (Wayland or X11, no extra package), an X11 session with `libXss`, or the `xprintidle` command. With none of these the working screen never drops, but the question screen and the sounds still work.
+- Optional: `zenity` or `kdialog` for the "Choose a picture" dialog (a GTK dialog is the fallback).
+
+Both helpers read how long the computer has been idle, and read the chat's history file on your computer to find the chat's name. If you choose your own background, they open that picture. They use no network.

@@ -53,14 +53,23 @@ const now = {
   chatTitle: undefined as string | undefined,
 }
 
-const helper = ($: EngineInterface, ...args: string[]) => [
-  'powershell.exe',
-  '-NoProfile',
-  '-NonInteractive',
-  '-File',
-  `${$.plugin.root}/scripts/overlay.ps1`,
-  ...args,
-]
+// Windows runs the PowerShell helper; Linux and macOS-style paths run the
+// Python one. Both take the same flags and print the same lines.
+const isWindows = ($: EngineInterface) =>
+  (globalThis as { process?: { platform?: string } }).process?.platform ===
+    'win32' || /^[A-Za-z]:[\\/]|\\/.test(String($.plugin.root))
+
+const helper = ($: EngineInterface, ...args: string[]) =>
+  isWindows($)
+    ? [
+        'powershell.exe',
+        '-NoProfile',
+        '-NonInteractive',
+        '-File',
+        `${$.plugin.root}/scripts/overlay.ps1`,
+        ...args,
+      ]
+    : ['python3', `${$.plugin.root}/scripts/overlay.py`, ...args]
 
 const chime = async ($: EngineInterface, name: 'success' | 'attention') => {
   const sound = `${$.plugin.root}/sounds/${name}.wav`
@@ -213,15 +222,16 @@ const saveColor = async ($: EngineInterface, typed: string) => {
 }
 
 const saveImagePath = async ($: EngineInterface, typed: string) => {
-  // "Copy as path" in Windows wraps the path in quotes.
-  const path = typed.trim().replace(/^"|"$/g, '')
+  // "Copy as path" in Windows wraps the path in quotes; some Linux file
+  // managers use single quotes.
+  const path = typed.trim().replace(/^["']|["']$/g, '')
 
   if (path) {
     await save($, { image: path })
   }
 }
 
-// Opens the Windows file dialog; nothing changes if it is closed.
+// Opens the system file dialog; nothing changes if it is closed.
 const browse = async ($: EngineInterface) => {
   try {
     const { stdout } = await $.process.run(helper($, '-Mode', 'pick'), {
@@ -370,7 +380,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e, next) => {
-    // The phone app has no use for a Windows-only curtain's settings.
+    // The phone app has no use for a desktop-only curtain's settings.
     if (e.surface === 'mobile') {
       return next(e)
     }
