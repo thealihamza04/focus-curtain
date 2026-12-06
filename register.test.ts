@@ -160,19 +160,15 @@ test('the band stays still while the curtain is on its way', async ($, on) => {
   }
 })
 
-test('the button turns it off, on every surface', async ($, on) => {
+test('the On/Off pill flips it, on every surface', async ($, on) => {
   const { started, sounds, clock } = world(on)
 
-  for (const surface of ['terminal', 'desktop'] as const) {
+  // Three presses: off, on, off. It ends off.
+  for (const surface of ['terminal', 'desktop', 'desktop'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
     await ui.press({ key: 'toggle' })
     await ui.unmount()
   }
-
-  // Two presses: off, then on again. A third leaves it off.
-  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
-  await ui.press({ key: 'toggle' })
-  await ui.unmount()
 
   await $.session.state({ status: 'busy' })
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })

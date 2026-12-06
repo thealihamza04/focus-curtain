@@ -27,12 +27,16 @@ const DELAYS = [5, 10, 15, 30, 60, 120]
 const ROWS = 1
 
 const NAME = 'Focus Curtain'
-// The colours of the band's design.
-const INK = '#1e1e1e'
-const MINT = '#96f2d7'
-const GREEN = '#69db7c'
-const PINK = '#fcc2d7'
-const RED = '#fa5252'
+// The logo: a pink tile, a dark curtain that has dropped, one bar of light.
+const LOGO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="26" fill="#ffa9ad"/><path d="M28.5 12.5H78Q88 12.5 88 24Q88 40 77 41L70 41Q65.7 41.5 65.7 44.5Q66 48.5 72 49.5Q80 51 80.6 59L80.6 69Q80 80 69 82Q62 82.5 56 80.5Q50 85 44.5 87Q39 87 34.6 83.5Q28 88 22 87.5Q14 86 12.1 81.7L12.1 28Q12.1 12.5 28.5 12.5Z" fill="#1c1a1c"/><path d="M28.5 12.5H78Q87.5 12.5 88 21Q58 23 28.5 21.6Z" fill="#ff7a30"/></svg>`
+// The band: dark green while on, dark red while off, with light words.
+const BAND_ON = '#0f2a12'
+const BAND_OFF = '#3a1212'
+const BAND_INK = '#e6e6e6'
+const SEG_ON = '#123d16'
+const SEG_ON_INK = '#2fb344'
+const SEG_OFF = '#5c1f1f'
+const SEG_OFF_INK = '#f28b8b'
 
 // What this session is doing now; a reload starts it over.
 const now = {
@@ -483,11 +487,15 @@ export const register: Register = on => {
       return next(e)
     }
 
-    const { Box, Button, Text } = $.ui.resolve(e)
+    const { Box, Button, Text, Svg } = $.ui.resolve(e)
     const value = await read($, isOn)
     // A still band: mint while on, pink while off. No fill animation.
-    const background = value ? MINT : PINK
-    const chip = value ? GREEN : RED
+    const background = value ? BAND_ON : BAND_OFF
+    // Two side-by-side choices; the chosen one is tinted and takes its colour.
+    const segments = [
+      { key: 'on', text: '  On  ', active: value, fill: SEG_ON, ink: SEG_ON_INK, to: true },
+      { key: 'off', text: '  Off  ', active: !value, fill: SEG_OFF, ink: SEG_OFF_INK, to: false },
+    ]
 
     // The desktop app pads its card around the band; the colour layer reaches
     // out over that padding so it meets the card's edges.
@@ -517,8 +525,14 @@ export const register: Register = on => {
           justifyContent="space-between"
           alignItems="center"
         >
-          <Box flexShrink={1}>
-            <Text weight="semibold" color={INK} wrap="truncate-end">
+          <Box flexShrink={1} columnGap={1}>
+            {/* The terminal cannot draw vectors, so it keeps a moon. */}
+            {e.surface === 'terminal' ? (
+              <Text color={BAND_INK}>{'☾'}</Text>
+            ) : (
+              <Svg source={LOGO} alt="Focus Curtain" width={20} height={20} />
+            )}
+            <Text weight="semibold" color={BAND_INK} wrap="truncate-end">
               {NAME}
             </Text>
           </Box>
@@ -528,16 +542,24 @@ export const register: Register = on => {
               label="Settings"
               onPress={() => openSettings($)}
             >
-              <Text>{'⚙'}</Text>
+              <Text color={BAND_INK}>{'⚙'}</Text>
             </Button>
-            <Button key="toggle" onPress={() => turnOn($, !value)}>
-              <Text
-                weight="semibold"
-                color={INK}
-                backgroundColor={chip}
-              >
-                {value ? '  ON  ' : '  OFF  '}
-              </Text>
+            {/* One control holding both sides, so it draws as one pill. */}
+            <Button
+              key="toggle"
+              label={value ? 'Turn off' : 'Turn on'}
+              onPress={() => turnOn($, !value)}
+            >
+              {segments.map(s => (
+                <Text
+                  key={s.key}
+                  weight={s.active ? 'semibold' : 'regular'}
+                  color={s.active ? s.ink : BAND_INK}
+                  backgroundColor={s.active ? s.fill : undefined}
+                >
+                  {s.text}
+                </Text>
+              ))}
             </Button>
           </Box>
         </Box>
