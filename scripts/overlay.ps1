@@ -492,6 +492,15 @@ public static class Overlay
         catch (Exception) { return false; }
     }
 
+    // True while any session has a question screen running.
+    static bool SomeoneAsks()
+    {
+        EventWaitHandle flag;
+        if (!EventWaitHandle.TryOpenExisting(WaitingFlag, out flag)) return false;
+        flag.Dispose();
+        return true;
+    }
+
     static void Hide()
     {
         if (holding) { screen.ReleaseMutex(); holding = false; }
@@ -554,6 +563,12 @@ public static class Overlay
                 asked = clock.ElapsedMilliseconds;
                 off = IsOff(switchFile ?? "");
             }
+            // A question from any session outranks every working screen.
+            if (!gradient && SomeoneAsks())
+            {
+                if (covers.Count > 0) Hide();
+                return;
+            }
             if (off)
             {
                 if (covers.Count > 0) Hide();
@@ -588,9 +603,6 @@ public static class Overlay
             bool atOnce = gradient && first;
             bool due = atOnce || (IdleSecondsNow() >= idleSeconds && (gradient || seconds >= idleSeconds));
             if (!due) return;
-            // Another session waiting on the person keeps its gradient on top.
-            EventWaitHandle other;
-            if (!gradient && EventWaitHandle.TryOpenExisting(WaitingFlag, out other)) { other.Dispose(); return; }
             if (!gradient)
             {
                 if (!Take()) return;
