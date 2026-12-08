@@ -4,6 +4,7 @@
 #   -Mode sound       : plays -Sound and exits
 #   -Mode pick        : asks for a picture file, prints its path and exits
 # CLAUDE_SS_COLOR is the working screen's colour; CLAUDE_SS_IMAGE is 'default', 'none' or a picture's path.
+# CLAUDE_SS_SESSIONS is the folder where every session says what it is doing; the working screen lists them.
 # The title is read from CLAUDE_SS_TITLE, the question from CLAUDE_SS_QUESTION. -TestSeconds and -Snapshot are for testing.
 param(
     [ValidateSet('screensaver', 'gradient', 'sound', 'pick')][string]$Mode = 'screensaver',
@@ -37,7 +38,7 @@ if ($Mode -eq 'pick') {
 $parentId = 0
 try { $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId } catch {}
 
-Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Web.Extensions -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -60,6 +61,100 @@ public static class Overlay
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
     const string WaitingFlag = "ClaudeScreensaverWaiting";
+
+    class Row { public string Title; public bool Done; public DateTime Since; }
+
+    // One row per live session, read from the shared folder.
+    static class Sessions
+    {
+        public static string Folder = "";
+        public static string Icons = "";
+        public static List<Row> Rows = new List<Row>();
+        public static Image Working, Done;
+
+        class Saved { public long Read; public string Named = ""; public string Generated = ""; }
+        static Dictionary<string, Saved> names = new Dictionary<string, Saved>();
+        static System.Web.Script.Serialization.JavaScriptSerializer json = new System.Web.Script.Serialization.JavaScriptSerializer();
+
+        public static void LoadIcons()
+        {
+            try
+            {
+                Working = Image.FromFile(System.IO.Path.Combine(Icons, "status-working.png"));
+                Done = Image.FromFile(System.IO.Path.Combine(Icons, "status-done.png"));
+            }
+            catch (Exception) { }
+        }
+
+        static string Text(Dictionary<string, object> d, string key)
+        {
+            object value;
+            return d.TryGetValue(key, out value) && value != null ? value.ToString() : "";
+        }
+
+        // The chat's saved name. Only what was added since the last look is read.
+        static string Name(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            Saved saved;
+            if (!names.TryGetValue(path, out saved)) names[path] = saved = new Saved();
+            try
+            {
+                string full = path.Replace('/', '\\');
+                if (full.Length >= 248) full = @"\\?\" + full;
+                using (System.IO.FileStream stream = new System.IO.FileStream(full, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.ReadWrite | System.IO.FileShare.Delete))
+                {
+                    if (stream.Length < saved.Read) saved.Read = 0;
+                    stream.Seek(saved.Read, System.IO.SeekOrigin.Begin);
+                    System.IO.StreamReader reader = new System.IO.StreamReader(stream, System.Text.Encoding.UTF8);
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (line.StartsWith("{\"type\":\"custom-title\"")) saved.Named = line;
+                        else if (line.StartsWith("{\"type\":\"ai-title\"")) saved.Generated = line;
+                    }
+                    saved.Read = stream.Length;
+                }
+                if (saved.Named.Length > 0) return Text(json.Deserialize<Dictionary<string, object>>(saved.Named), "customTitle");
+                if (saved.Generated.Length > 0) return Text(json.Deserialize<Dictionary<string, object>>(saved.Generated), "aiTitle");
+            }
+            catch (Exception) { }
+            return "";
+        }
+
+        // True when the list differs from the one last read.
+        public static bool Refresh()
+        {
+            List<Row> found = new List<Row>();
+            try
+            {
+                if (Folder.Length > 0 && System.IO.Directory.Exists(Folder))
+                    foreach (string file in System.IO.Directory.GetFiles(Folder, "*.json"))
+                    {
+                        try
+                        {
+                            // A session that stopped saying it is alive is gone.
+                            if ((DateTime.UtcNow - System.IO.File.GetLastWriteTimeUtc(file)).TotalSeconds > 50) continue;
+                            Dictionary<string, object> d = json.Deserialize<Dictionary<string, object>>(System.IO.File.ReadAllText(file));
+                            Row row = new Row();
+                            row.Title = Name(Text(d, "transcript"));
+                            if (row.Title.Length == 0) row.Title = Text(d, "title");
+                            row.Done = Text(d, "status") == "done";
+                            row.Since = System.IO.File.GetCreationTimeUtc(file);
+                            found.Add(row);
+                        }
+                        catch (Exception) { }
+                    }
+            }
+            catch (Exception) { }
+            found.Sort(delegate(Row a, Row b) { return a.Since.CompareTo(b.Since); });
+            bool changed = found.Count != Rows.Count;
+            for (int i = 0; !changed && i < found.Count; i++)
+                changed = found[i].Title != Rows[i].Title || found[i].Done != Rows[i].Done;
+            Rows = found;
+            return changed;
+        }
+    }
 
     class Cover : Form
     {
@@ -138,7 +233,8 @@ public static class Overlay
             float titleSize = Math.Max(24f, Math.Min(area.Width, area.Height) / 11f);
             if (!Asking)
             {
-                // Working: the project title in the middle, and nothing else.
+                // Working: every session with its state, or else this one's title.
+                if (Sessions.Rows.Count > 0) { DrawSessions(g, area); return; }
                 DrawFitted(g, Title, titleSize, new RectangleF(area.Width * 0.05f, 0, area.Width * 0.9f, area.Height), StringAlignment.Center);
                 return;
             }
@@ -150,6 +246,29 @@ public static class Overlay
                 g.TranslateTransform(0, (1f - EaseOut((Age - 0.08f) / 0.35f)) * area.Height / 60f);
             DrawQuestion(g, area);
             g.ResetTransform();
+        }
+
+        // A clock for a session still working, a tick for one that finished.
+        static void DrawSessions(Graphics g, Rectangle area)
+        {
+            int count = Sessions.Rows.Count;
+            float size = Math.Max(20f, Math.Min(area.Width, area.Height) / 18f);
+            // Many sessions get smaller rows, so all of them fit.
+            float row = Math.Min(size * 2.5f, area.Height * 0.86f / count);
+            size = row / 2.5f;
+            float icon = size * 1.8f;
+            float left = area.Width * 0.065f;
+            float y = (area.Height - row * count) / 2f;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            foreach (Row session in Sessions.Rows)
+            {
+                Image picture = session.Done ? Sessions.Done : Sessions.Working;
+                if (picture != null) g.DrawImage(picture, left, y + (row - icon) / 2f, icon, icon);
+                float words = left + icon + size * 0.45f;
+                DrawFitted(g, session.Title, size, new RectangleF(words, y, area.Width * 0.95f - words, row), StringAlignment.Near);
+                y += row;
+            }
         }
 
         // One line, with smaller type when the words are too wide for it.
@@ -354,8 +473,21 @@ public static class Overlay
         }
     }
 
+    // Held by the one session whose working screen is up, so they never stack.
+    static Mutex screen = new Mutex(false, "FocusCurtainScreen");
+    static bool holding;
+
+    static bool Take()
+    {
+        if (holding) return true;
+        try { holding = screen.WaitOne(0); }
+        catch (AbandonedMutexException) { holding = true; }
+        return holding;
+    }
+
     static void Hide()
     {
+        if (holding) { screen.ReleaseMutex(); holding = false; }
         bool held = false;
         IntPtr front = GetForegroundWindow();
         foreach (Cover cover in covers) { if (cover.Handle == front) held = true; }
@@ -366,9 +498,13 @@ public static class Overlay
         Console.WriteLine("hidden");
     }
 
-    public static void Run(string mode, string title, string question, int idleSeconds, int parentId, int testSeconds, string snapshot, string fonts, string colour, string picture)
+    public static void Run(string mode, string title, string question, int idleSeconds, int parentId, int testSeconds, string snapshot, string fonts, string colour, string picture, string sessions, string icons)
     {
         Type.Load(fonts);
+        Sessions.Folder = sessions ?? "";
+        Sessions.Icons = icons;
+        Sessions.LoadIcons();
+        long looked = 0;
         // The picture is for the question screen only.
         Cover.Style(colour, mode == "gradient" ? picture : "");
         if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware();
@@ -412,6 +548,12 @@ public static class Overlay
                 // Only the question moves, and only as it arrives.
                 bool repaint = gradient && age < 0.6f && clock.ElapsedMilliseconds - painted >= 30;
                 if (repaint) painted = clock.ElapsedMilliseconds;
+                // The list is read again while it is on screen.
+                if (!gradient && clock.ElapsedMilliseconds - looked >= 1000)
+                {
+                    looked = clock.ElapsedMilliseconds;
+                    if (Sessions.Refresh()) foreach (Cover cover in covers) cover.Invalidate();
+                }
                 foreach (Cover cover in covers)
                 {
                     if (cover.Opacity < 1.0) cover.Opacity = opacity;
@@ -428,6 +570,11 @@ public static class Overlay
             // Another session waiting on the person keeps its gradient on top.
             EventWaitHandle other;
             if (!gradient && EventWaitHandle.TryOpenExisting(WaitingFlag, out other)) { other.Dispose(); return; }
+            if (!gradient)
+            {
+                if (!Take()) return;
+                Sessions.Refresh();
+            }
             first = false;
             Show(title, question, gradient, snapshot);
         };
@@ -470,4 +617,4 @@ $picture = [string]$env:CLAUDE_SS_IMAGE
 if (-not $picture -or $picture -eq 'default') { $picture = Join-Path $PSScriptRoot ('..' + [IO.Path]::DirectorySeparatorChar + 'assets' + [IO.Path]::DirectorySeparatorChar + 'question-background.png') }
 elseif ($picture -eq 'none') { $picture = '' }
 
-[Overlay]::Run($Mode, $title, $question, $IdleSeconds, $parentId, $TestSeconds, $Snapshot, (Join-Path $PSScriptRoot '..\fonts'), $env:CLAUDE_SS_COLOR, $picture)
+[Overlay]::Run($Mode, $title, $question, $IdleSeconds, $parentId, $TestSeconds, $Snapshot, (Join-Path $PSScriptRoot '..\fonts'), $env:CLAUDE_SS_COLOR, $picture, [string]$env:CLAUDE_SS_SESSIONS, (Join-Path $PSScriptRoot '..\assets'))

@@ -20,6 +20,18 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   on('session.root', () => ({ value: 'C:\\work\\my-project' }))
   on('session.info', () => ({ value: { transcriptPath: 'chat.jsonl' } }))
   on('session.state', (_, e) => ({ status: e.status }))
+  on('session.id', () => ({ value: 'one' }))
+  const shared: string[] = []
+  on('fs.write', (_, e) => {
+    shared.push(JSON.parse(e.text).status)
+
+    return { value: undefined }
+  })
+  on('fs.remove', () => {
+    shared.push('gone')
+
+    return { value: undefined }
+  })
   on('turn.complete', () => ({ text: '' }))
   on('process.run', (_, e) => {
     sounds.push(e.argv[e.argv.length - 1]!.split('/').pop()!)
@@ -37,7 +49,7 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
     return { value: { code: 0, signal: null } }
   })
 
-  return { started, sounds, asked, runs, clock }
+  return { started, sounds, asked, runs, shared, clock }
 }
 
 const finished = {
@@ -120,6 +132,17 @@ test('the gradient carries the question Claude asked', async ($, on) => {
   })
 
   expect(asked).toEqual(['Tea or coffee?\n\n• Tea\n• Coffee'])
+})
+
+test('the other screens hear working, then done', async ($, on) => {
+  const { shared, clock } = world(on)
+
+  await $.session.state({ status: 'busy' })
+  await $.turn.complete(finished)
+  await $.session.state({ status: 'idle' })
+  await clock.settle()
+
+  expect(shared).toEqual(['working', 'done'])
 })
 
 test('a finished task chimes once the session is idle', async ($, on) => {

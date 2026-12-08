@@ -2,11 +2,11 @@
 
 A Claude Code mod for **Windows and Linux** that tells you what Claude is doing without you watching the chat.
 
-- **Working:** after 10 seconds with no mouse or keyboard input, every monitor shows only the chat's title on a plain dark screen.
+- **Working:** after 10 seconds with no mouse or keyboard input, every monitor shows a plain dark screen listing your sessions: a clock while one works, a tick once it has finished (on Linux, only this chat's title).
 - **Needs your input:** the screen shows the title and Claude's question over a background picture, with an attention chime.
 - **Done:** a success chime.
 - Moving the mouse or typing clears the screen. It returns after the same quiet time.
-- A compact band above the prompt box shows whether it is on (green) or off (pink), with the logo, a settings button (gear) and an On | Off switch. `/curtain on` and `/curtain off` do the same as the switch.
+- A compact band above the prompt box shows whether it is on (dark green) or off (dark red), with the logo, a settings button (gear) and an On | Off switch. `/curtain on` and `/curtain off` do the same as the switch.
 
 ## Settings
 
@@ -45,4 +45,4 @@ In the desktop app, where `/plugin` does not run: click **+** next to the prompt
 - Idle time, from one of: GNOME (Wayland or X11, no extra package), an X11 session with `libXss`, or the `xprintidle` command. With none of these the working screen never drops, but the question screen and the sounds still work.
 - Optional: `zenity` or `kdialog` for the "Choose a picture" dialog (a GTK dialog is the fallback).
 
-Both helpers read how long the computer has been idle, and read the chat's history file on your computer to find the chat's name. If you choose your own background, they open that picture. They use no network.
+Both helpers read how long the computer has been idle, and read the chat's history file on your computer to find the chat's name. If you choose your own background, they open that picture. To list your sessions on Windows, each one also writes its name and state to a small file under `.claude/focus-curtain`. They use no network.

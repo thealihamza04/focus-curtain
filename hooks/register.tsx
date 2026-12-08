@@ -51,7 +51,13 @@ const now = {
   hasSucceeded: false,
   // The chat's title, as the app names it; the folder's name until it is known.
   chatTitle: undefined as string | undefined,
+  // What the other sessions' screens say about this one, and since when.
+  shared: null as 'working' | 'waiting' | 'done' | null,
+  doneAt: 0,
 }
+
+// A finished session keeps its tick on the list for this long.
+const DONE_FOR_MS = 60 * 60 * 1000
 
 // Windows runs the PowerShell helper; Linux and macOS-style paths run the
 // Python one. Both take the same flags and print the same lines.
@@ -122,6 +128,53 @@ const question = () => {
   return (asking?.text ?? 'Claude needs your input').slice(0, 1200)
 }
 
+// Every session leaves one small file in the same folder, beside Claude's
+// saved chats, so the screen of any of them can list them all.
+const place = async ($: EngineInterface) => {
+  const { transcriptPath } = await $.session.info()
+  const home = transcriptPath.split(/[\\/]projects[\\/]/)[0]!
+  const folder = `${home}/focus-curtain/sessions`
+
+  return { folder, file: `${folder}/${await $.session.id()}.json`, transcriptPath }
+}
+
+// Writing again with the same status is the sign that the session is alive.
+const share = async ($: EngineInterface, status: typeof now.shared) => {
+  const changed = status !== now.shared
+  now.shared = status
+
+  if (status === null && !changed) {
+    return
+  }
+
+  try {
+    const { file, transcriptPath } = await place($)
+
+    if (status === null) {
+      await $.fs.remove(file)
+
+      return
+    }
+
+    const root = await $.session.root()
+    const folder = root.split(/[\\/]/).filter(Boolean).pop() ?? 'Claude'
+    const title =
+      now.chatTitle ?? (/^scratch-\d{4}-/.test(folder) ? 'Claude' : folder)
+    await $.fs.write(
+      file,
+      JSON.stringify({ status, title, transcript: transcriptPath }),
+    )
+  } catch {
+    // Without the file this session is only missing from the list.
+  }
+}
+
+const beat = async ($: EngineInterface) => {
+  const isOld =
+    now.shared === 'done' && (await $.clock.now()) - now.doneAt > DONE_FOR_MS
+  await share($, isOld ? null : now.shared)
+}
+
 // The helper reports four times a second. Leaving the loop kills it,
 // which also takes its windows off the screen.
 const run = async (
@@ -140,7 +193,7 @@ const run = async (
     // A chat with no project sits in a folder named by date and id.
     const title =
       now.chatTitle ?? (/^scratch-\d{4}-/.test(folder) ? 'Claude' : folder)
-    const { transcriptPath } = await $.session.info()
+    const { transcriptPath, folder: sessions } = await place($)
     const chosen = await read($, settings)
     const child = $.process.spawn({
       argv: helper($, '-IdleSeconds', String(chosen.delay), '-Mode', mode),
@@ -151,6 +204,7 @@ const run = async (
         CLAUDE_SS_QUESTION: asked,
         CLAUDE_SS_COLOR: chosen.color,
         CLAUDE_SS_IMAGE: chosen.image,
+        CLAUDE_SS_SESSIONS: sessions,
       },
     })
 
@@ -193,6 +247,8 @@ const apply = async ($: EngineInterface) => {
 
 const succeed = async ($: EngineInterface) => {
   now.hasSucceeded = false
+  now.doneAt = await $.clock.now()
+  await share($, 'done')
 
   if (await read($, isOn)) {
     $.clock.after(0, () => void chime($, 'success'))
@@ -272,6 +328,7 @@ export const register: Register = on => {
       argumentHint: '[on|off|settings]',
       immediate: true,
     })
+    $.clock.every(15_000, () => void beat($))
 
     return next(e)
   })
@@ -297,6 +354,14 @@ export const register: Register = on => {
     // A dialog the person opened themselves is not Claude asking for input.
     now.status = e.waitingFor === 'dialog open' ? 'idle' : e.status
     now.waitingFor = e.waitingFor
+
+    // Shared first, so the screen about to start already lists this session.
+    if (now.status !== 'idle') {
+      await share($, now.status === 'busy' ? 'working' : 'waiting')
+    } else if (before !== 'idle' && !now.hasSucceeded) {
+      await share($, null)
+    }
+
     await apply($)
 
     if (now.status === 'waiting' && before !== 'waiting') {
@@ -372,6 +437,7 @@ export const register: Register = on => {
   })
 
   on('session.end', async ($, e, next) => {
+    await share($, null)
     now.status = 'idle'
     now.showing = null
     now.generation += 1
