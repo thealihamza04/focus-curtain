@@ -1,6 +1,6 @@
 {
   "name": "focus-curtain",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Windows and Linux: full-screen project title while Claude works, the question on screen and a chime when it needs you, a success chime when done",
   "types": "./types/index.d.ts"
 }

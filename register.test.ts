@@ -200,3 +200,16 @@ test('the On/Off pill flips it, on every surface', async ($, on) => {
   expect(started).toEqual([])
   expect(sounds).toEqual([])
 })
+
+test('only the session holding the band draws it', async ($, on) => {
+  world(on)
+  on('fs.read', () => ({
+    value: JSON.stringify({ id: 'another', at: Number.MAX_SAFE_INTEGER }),
+  }))
+
+  await $.session.start({ cwd: 'C:/work/my-project' })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ key: 'toggle' })).toBeUndefined()
+  await ui.unmount()
+})

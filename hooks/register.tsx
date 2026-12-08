@@ -11,6 +11,11 @@ const settings = atom(
   DEFAULTS,
 )
 
+// The band is drawn by one session only; this says whether that is this one.
+const hasBand = atom({ plugin: 'focus-curtain', key: 'hasBand' } as const, true)
+// A holder silent for this long has closed, and another session takes over.
+const BAND_STALE_MS = 40_000
+
 // The side pane's id and its choices.
 const PANE = 'curtain-settings'
 const COLORS = [
@@ -169,6 +174,57 @@ const share = async ($: EngineInterface, status: typeof now.shared) => {
   }
 }
 
+const bandFile = async ($: EngineInterface) =>
+  (await place($)).folder.replace(/sessions$/, 'band.json')
+
+const holder = async ($: EngineInterface) => {
+  try {
+    return JSON.parse(String(await $.fs.read(await bandFile($)))) as {
+      id: string
+      at: number
+    }
+  } catch {
+    return undefined
+  }
+}
+
+// Keeps the band if this session holds it, or takes it if nobody alive does.
+const elect = async ($: EngineInterface, isTaking = false) => {
+  try {
+    const id = await $.session.id()
+    const at = await $.clock.now()
+    const held = await holder($)
+    const mine =
+      isTaking || !held?.id || held.id === id || at - held.at > BAND_STALE_MS
+
+    if (mine) {
+      await $.fs.write(await bandFile($), JSON.stringify({ id, at }))
+    }
+
+    await update($, hasBand, () => mine)
+  } catch {
+    // If the folder cannot be used, the band simply stays where it is.
+  }
+}
+
+const leaveBand = async ($: EngineInterface) => {
+  try {
+    if ((await holder($))?.id === (await $.session.id())) {
+      await $.fs.write(await bandFile($), '{}')
+    }
+  } catch {
+    // The others take over once this one has been silent long enough.
+  }
+}
+
+// On/Off and the settings are saved for all sessions; this picks them up.
+const sync = async ($: EngineInterface) => {
+  const stored = await $.store.get('isOn')
+  await update($, isOn, () => stored !== false)
+  const saved = (await $.store.get('settings')) as Partial<Settings> | undefined
+  await update($, settings, () => ({ ...DEFAULTS, ...saved }))
+}
+
 const beat = async ($: EngineInterface) => {
   const isOld =
     now.shared === 'done' && (await $.clock.now()) - now.doneAt > DONE_FOR_MS
@@ -325,16 +381,27 @@ export const register: Register = on => {
     await $.command.register({
       name: 'curtain',
       description: 'Turn Focus Curtain on or off, or open its settings',
-      argumentHint: '[on|off|settings]',
+      argumentHint: '[on|off|settings|here]',
       immediate: true,
     })
-    $.clock.every(15_000, () => void beat($))
+    await elect($)
+    $.clock.every(15_000, () => {
+      void beat($)
+      void elect($)
+      void sync($).then(() => apply($))
+    })
 
     return next(e)
   })
 
   on('command.run', { command: 'curtain' }, async ($, e) => {
     const word = e.args.trim().toLowerCase()
+
+    if (word === 'here') {
+      await elect($, true)
+
+      return { text: 'The Focus Curtain band is now in this session.' }
+    }
 
     if (word === 'settings') {
       await openSettings($)
@@ -362,6 +429,7 @@ export const register: Register = on => {
       await share($, null)
     }
 
+    await sync($)
     await apply($)
 
     if (now.status === 'waiting' && before !== 'waiting') {
@@ -438,6 +506,7 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     await share($, null)
+    await leaveBand($)
     now.status = 'idle'
     now.showing = null
     now.generation += 1
@@ -559,7 +628,7 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.props.hasSurvey) {
+    if (e.props.hasSurvey || !(await read($, hasBand))) {
       return next(e)
     }
 

@@ -2,6 +2,7 @@ declare module 'claude-code' {
   interface PluginState {
     'focus-curtain': {
       isOn: boolean
+      hasBand: boolean
       settings: { color: string; delay: number; image: string }
     }
   }

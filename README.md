@@ -6,7 +6,7 @@ A Claude Code mod for **Windows and Linux** that tells you what Claude is doing 
 - **Needs your input:** the screen shows the title and Claude's question over a background picture, with an attention chime.
 - **Done:** a success chime.
 - Moving the mouse or typing clears the screen. It returns after the same quiet time.
-- A compact band above the prompt box shows whether it is on (dark green) or off (dark red), with the logo, a settings button (gear) and an On | Off switch. `/curtain on` and `/curtain off` do the same as the switch.
+- A compact band above the prompt box shows whether it is on (dark green) or off (dark red), with the logo, a settings button (gear) and an On | Off switch. `/curtain on` and `/curtain off` do the same as the switch. With several sessions open, only one shows the band; `/curtain here` moves it, and On/Off and settings apply to all of them.
 
 ## Settings
 
