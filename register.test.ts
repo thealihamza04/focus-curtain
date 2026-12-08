@@ -23,7 +23,9 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   on('session.id', () => ({ value: 'one' }))
   const shared: string[] = []
   on('fs.write', (_, e) => {
-    shared.push(JSON.parse(e.text).status)
+    if (e.path.includes('sessions')) {
+      shared.push(JSON.parse(e.text).status)
+    }
 
     return { value: undefined }
   })
@@ -212,4 +214,16 @@ test('only the session holding the band draws it', async ($, on) => {
   const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await ui.find({ key: 'toggle' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('Off chosen in another session silences this one', async ($, on) => {
+  const { started, sounds, clock } = world(on)
+  on('fs.read', () => ({ value: JSON.stringify({ isOn: false }) }))
+
+  await $.session.state({ status: 'busy' })
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
+  await clock.settle()
+
+  expect(started).toEqual([])
+  expect(sounds).toEqual([])
 })

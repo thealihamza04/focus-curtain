@@ -5,6 +5,7 @@
 #   -Mode pick        : asks for a picture file, prints its path and exits
 # CLAUDE_SS_COLOR is the working screen's colour; CLAUDE_SS_IMAGE is 'default', 'none' or a picture's path.
 # CLAUDE_SS_SESSIONS is the folder where every session says what it is doing; the working screen lists them.
+# CLAUDE_SS_SWITCH is the shared On/Off file; while it says off, nothing is covered.
 # The title is read from CLAUDE_SS_TITLE, the question from CLAUDE_SS_QUESTION. -TestSeconds and -Snapshot are for testing.
 param(
     [ValidateSet('screensaver', 'gradient', 'sound', 'pick')][string]$Mode = 'screensaver',
@@ -485,6 +486,12 @@ public static class Overlay
         return holding;
     }
 
+    static bool IsOff(string file)
+    {
+        try { return file.Length > 0 && System.IO.File.ReadAllText(file).Contains("\"isOn\":false"); }
+        catch (Exception) { return false; }
+    }
+
     static void Hide()
     {
         if (holding) { screen.ReleaseMutex(); holding = false; }
@@ -498,8 +505,10 @@ public static class Overlay
         Console.WriteLine("hidden");
     }
 
-    public static void Run(string mode, string title, string question, int idleSeconds, int parentId, int testSeconds, string snapshot, string fonts, string colour, string picture, string sessions, string icons)
+    public static void Run(string mode, string title, string question, int idleSeconds, int parentId, int testSeconds, string snapshot, string fonts, string colour, string picture, string sessions, string icons, string switchFile)
     {
+        long asked = -1000;
+        bool off = false;
         Type.Load(fonts);
         Sessions.Folder = sessions ?? "";
         Sessions.Icons = icons;
@@ -537,6 +546,18 @@ public static class Overlay
                 double waited = gradient ? IdleSecondsNow() : Math.Min(IdleSecondsNow(), seconds);
                 int percent = covers.Count > 0 ? 100 : (int)Math.Min(100.0, 100.0 * waited / Math.Max(1, idleSeconds));
                 Console.WriteLine("p " + percent);
+            }
+
+            // Off pressed in any session takes the screen down here too.
+            if (clock.ElapsedMilliseconds - asked >= 250)
+            {
+                asked = clock.ElapsedMilliseconds;
+                off = IsOff(switchFile ?? "");
+            }
+            if (off)
+            {
+                if (covers.Count > 0) Hide();
+                return;
             }
 
             if (covers.Count > 0)
@@ -617,4 +638,4 @@ $picture = [string]$env:CLAUDE_SS_IMAGE
 if (-not $picture -or $picture -eq 'default') { $picture = Join-Path $PSScriptRoot ('..' + [IO.Path]::DirectorySeparatorChar + 'assets' + [IO.Path]::DirectorySeparatorChar + 'question-background.png') }
 elseif ($picture -eq 'none') { $picture = '' }
 
-[Overlay]::Run($Mode, $title, $question, $IdleSeconds, $parentId, $TestSeconds, $Snapshot, (Join-Path $PSScriptRoot '..\fonts'), $env:CLAUDE_SS_COLOR, $picture, [string]$env:CLAUDE_SS_SESSIONS, (Join-Path $PSScriptRoot '..\assets'))
+[Overlay]::Run($Mode, $title, $question, $IdleSeconds, $parentId, $TestSeconds, $Snapshot, (Join-Path $PSScriptRoot '..\fonts'), $env:CLAUDE_SS_COLOR, $picture, [string]$env:CLAUDE_SS_SESSIONS, (Join-Path $PSScriptRoot '..\assets'), [string]$env:CLAUDE_SS_SWITCH)

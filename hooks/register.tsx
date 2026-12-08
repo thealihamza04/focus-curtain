@@ -217,11 +217,40 @@ const leaveBand = async ($: EngineInterface) => {
   }
 }
 
-// On/Off and the settings are saved for all sessions; this picks them up.
+// On/Off and the settings live in one file that every session and every screen
+// reads. The mod's own store is not enough: each installed copy has its own.
+const switchFile = async ($: EngineInterface) =>
+  (await place($)).folder.replace(/sessions$/, 'config.json')
+
+const publish = async ($: EngineInterface) => {
+  try {
+    await $.fs.write(
+      await switchFile($),
+      JSON.stringify({
+        isOn: await read($, isOn),
+        settings: await read($, settings),
+      }),
+    )
+  } catch {
+    $.ui.toast('Focus Curtain could not share this with your other sessions')
+  }
+}
+
 const sync = async ($: EngineInterface) => {
-  const stored = await $.store.get('isOn')
+  let shared: { isOn?: unknown; settings?: Partial<Settings> } = {}
+
+  try {
+    shared = JSON.parse(String(await $.fs.read(await switchFile($))))
+  } catch {
+    // Nothing shared yet: what this copy stored still stands.
+  }
+
+  const stored =
+    typeof shared.isOn === 'boolean' ? shared.isOn : await $.store.get('isOn')
   await update($, isOn, () => stored !== false)
-  const saved = (await $.store.get('settings')) as Partial<Settings> | undefined
+  const saved =
+    shared.settings ??
+    ((await $.store.get('settings')) as Partial<Settings> | undefined)
   await update($, settings, () => ({ ...DEFAULTS, ...saved }))
 }
 
@@ -261,6 +290,7 @@ const run = async (
         CLAUDE_SS_COLOR: chosen.color,
         CLAUDE_SS_IMAGE: chosen.image,
         CLAUDE_SS_SESSIONS: sessions,
+        CLAUDE_SS_SWITCH: sessions.replace(/sessions$/, 'config.json'),
       },
     })
 
@@ -305,6 +335,7 @@ const succeed = async ($: EngineInterface) => {
   now.hasSucceeded = false
   now.doneAt = await $.clock.now()
   await share($, 'done')
+  await sync($)
 
   if (await read($, isOn)) {
     $.clock.after(0, () => void chime($, 'success'))
@@ -314,12 +345,14 @@ const succeed = async ($: EngineInterface) => {
 const turnOn = async ($: EngineInterface, value: boolean) => {
   await update($, isOn, () => value)
   await $.store.set('isOn', value)
+  await publish($)
   await apply($)
 }
 
 const save = async ($: EngineInterface, change: Partial<Settings>) => {
   await update($, settings, old => ({ ...old, ...change }))
   await $.store.set('settings', await read($, settings))
+  await publish($)
   await apply($)
 }
 
@@ -374,10 +407,7 @@ export const register: Register = on => {
   now.calls.clear()
 
   on('session.start', async ($, e, next) => {
-    const stored = await $.store.get('isOn')
-    await update($, isOn, () => stored !== false)
-    const saved = (await $.store.get('settings')) as Partial<Settings> | undefined
-    await update($, settings, () => ({ ...DEFAULTS, ...saved }))
+    await sync($)
     await $.command.register({
       name: 'curtain',
       description: 'Turn Focus Curtain on or off, or open its settings',
