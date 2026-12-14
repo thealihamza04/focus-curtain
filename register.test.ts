@@ -13,6 +13,7 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   const sounds: string[] = []
   const asked: string[] = []
   const runs: string[] = []
+  const spoken: string[] = []
   const clock = mock.clock(on)
   mock.store(on)
   on('command.register', () => ({ value: { command: 'curtain' } }))
@@ -43,6 +44,11 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
   on('process.spawn', async function* (_, e) {
     started.push(`${e.argv[e.argv.length - 1]} ${e.env?.CLAUDE_SS_TITLE}`)
     asked.push(e.env?.CLAUDE_SS_QUESTION ?? '')
+
+    if (e.env?.CLAUDE_SS_SPEECH) {
+      spoken.push(e.env.CLAUDE_SS_SPEECH)
+    }
+
     runs.push(
       `${e.argv.at(-3)} ${e.env?.CLAUDE_SS_COLOR} ${e.env?.CLAUDE_SS_IMAGE}`,
     )
@@ -51,7 +57,7 @@ const world = (on: Parameters<Parameters<typeof test>[1]>[1]) => {
     return { value: { code: 0, signal: null } }
   })
 
-  return { started, sounds, asked, runs, shared, clock }
+  return { started, sounds, asked, runs, shared, spoken, clock }
 }
 
 const finished = {
@@ -226,4 +232,69 @@ test('Off chosen in another session silences this one', async ($, on) => {
 
   expect(started).toEqual([])
   expect(sounds).toEqual([])
+})
+
+test('typing in a session brings the band to it', async ($, on) => {
+  world(on)
+  on('classic.UserPromptSubmit', () => ({}))
+  on('fs.read', () => ({
+    value: JSON.stringify({ id: 'another', at: Number.MAX_SAFE_INTEGER }),
+  }))
+
+  await $.session.start({ cwd: 'C:/work/my-project' })
+  await $.classic.UserPromptSubmit({ prompt: 'hi' })
+
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect(await ui.find({ key: 'toggle' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a reply is read aloud without its code and links', async ($, on) => {
+  const { spoken, clock } = world(on)
+
+  await $.turn.complete({
+    ...finished,
+    answer: 'It works. **Run** `npm test`:\n```\nnpm test\n```\nSee https://example.com/x for more.',
+  })
+  await clock.settle()
+
+  expect(spoken).toEqual(['It works. Run npm test: See for more.'])
+})
+
+test('Speak off keeps replies quiet', async ($, on) => {
+  const { spoken, clock } = world(on)
+
+  const pane = await $.ui.mount({
+    plugin: 'focus-curtain',
+    component: 'Pane',
+    requestId: 'curtain-settings',
+    surface: 'desktop',
+    props: {},
+  })
+  await pane.press({ key: 'speak-off' })
+  await pane.unmount()
+
+  await $.turn.complete(finished)
+  await clock.settle()
+
+  expect(spoken).toEqual([])
+})
+
+test('the settings pane turns the curtain off', async ($, on) => {
+  const { started, clock } = world(on)
+
+  const pane = await $.ui.mount({
+    plugin: 'focus-curtain',
+    component: 'Pane',
+    requestId: 'curtain-settings',
+    surface: 'desktop',
+    props: {},
+  })
+  await pane.press({ key: 'curtain-off' })
+  await pane.unmount()
+
+  await $.session.state({ status: 'busy' })
+  await clock.settle()
+
+  expect(started).toEqual([])
 })

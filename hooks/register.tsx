@@ -5,7 +5,12 @@ import type { Mode, Settings } from '../types'
 
 const isOn = atom({ plugin: 'focus-curtain', key: 'isOn' } as const, true)
 
-const DEFAULTS: Settings = { color: '#1e1e1e', delay: 10, image: 'default' }
+const DEFAULTS: Settings = {
+  color: '#1e1e1e',
+  delay: 10,
+  image: 'default',
+  speak: true,
+}
 const settings = atom(
   { plugin: 'focus-curtain', key: 'settings' } as const,
   DEFAULTS,
@@ -58,6 +63,8 @@ const now = {
   chatTitle: undefined as string | undefined,
   // What the other sessions' screens say about this one, and since when.
   shared: null as 'working' | 'waiting' | 'done' | null,
+  // Raised whenever speech should stop; a reading whose number is old ends.
+  speaking: 0,
   doneAt: 0,
 }
 
@@ -89,6 +96,49 @@ const chime = async ($: EngineInterface, name: 'success' | 'attention') => {
     await $.process.run(helper($, '-Mode', 'sound', '-Sound', sound))
   } catch (error) {
     $.ui.toast(`Focus Curtain could not play a sound: ${String(error)}`)
+  }
+}
+
+// What a voice should read: the words, without code, links or markdown marks.
+const readable = (text: string) =>
+  text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/^\s*[|:\-\s]+$/gm, ' ')
+    .replace(/^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '')
+    .replace(/[*_#>|~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 4000)
+
+// Reads a reply aloud, unless speaking is off. A newer reading replaces it.
+const speak = async ($: EngineInterface, answer: string) => {
+  await sync($)
+  const words = readable(answer)
+
+  if (!isWindows($) || !words || !(await read($, settings)).speak) {
+    return
+  }
+
+  now.speaking += 1
+  const mine = now.speaking
+
+  try {
+    const child = $.process.spawn({
+      argv: helper($, '-Mode', 'speak'),
+      env: { CLAUDE_SS_SPEECH: words },
+    })
+
+    // Leaving the loop stops the voice.
+    for await (const _ of child) {
+      if (mine !== now.speaking) {
+        break
+      }
+    }
+  } catch (error) {
+    $.ui.toast(`Focus Curtain could not read the reply: ${String(error)}`)
   }
 }
 
@@ -506,8 +556,11 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('classic.UserPromptSubmit', ($, e, next) => {
+  // The session the person is typing in is one they can see, so it takes the band.
+  on('classic.UserPromptSubmit', async ($, e, next) => {
     noteTitle(e.session_title)
+    now.speaking += 1
+    await elect($, true)
 
     return next(e)
   })
@@ -515,6 +568,7 @@ export const register: Register = on => {
   on('turn.start', ($, e, next) => {
     if (e.agentId === undefined) {
       now.hasSucceeded = false
+      now.speaking += 1
     }
 
     return next(e)
@@ -525,6 +579,7 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined && e.reason === 'answer') {
       now.hasSucceeded = true
+      $.clock.after(0, () => void speak($, e.answer))
 
       if (now.status === 'idle') {
         await succeed($)
@@ -537,6 +592,7 @@ export const register: Register = on => {
   on('session.end', async ($, e, next) => {
     await share($, null)
     await leaveBand($)
+    now.speaking += 1
     now.status = 'idle'
     now.showing = null
     now.generation += 1
@@ -552,6 +608,7 @@ export const register: Register = on => {
 
     const { Box, Button, Input, Text } = $.ui.resolve(e)
     const chosen = await read($, settings)
+    const curtainOn = await read($, isOn)
     const isOwnColor = !COLORS.some(c => c.value === chosen.color)
     const isOwnImage = chosen.image !== 'default' && chosen.image !== 'none'
     const colors = isOwnColor
@@ -574,6 +631,60 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" rowGap={1} paddingX={1}>
+        <Box {...card}>
+          <Box flexDirection="column">
+            <Text weight="semibold">Curtain</Text>
+            <Text size="footnote" dimColor>
+              The screen that covers your monitors
+            </Text>
+          </Box>
+          <Box {...row}>
+            <Button
+              key="curtain-on"
+              label="Curtain on"
+              variant={curtainOn ? 'primary' : 'secondary'}
+              onPress={() => turnOn($, true)}
+            >
+              On
+            </Button>
+            <Button
+              key="curtain-off"
+              label="Curtain off"
+              variant={curtainOn ? 'secondary' : 'primary'}
+              onPress={() => turnOn($, false)}
+            >
+              Off
+            </Button>
+          </Box>
+        </Box>
+
+        <Box {...card}>
+          <Box flexDirection="column">
+            <Text weight="semibold">Speak replies</Text>
+            <Text size="footnote" dimColor>
+              Reads Claude's answers aloud, in your Windows voice
+            </Text>
+          </Box>
+          <Box {...row}>
+            <Button
+              key="speak-on"
+              label="Speak on"
+              variant={chosen.speak ? 'primary' : 'secondary'}
+              onPress={() => save($, { speak: true })}
+            >
+              On
+            </Button>
+            <Button
+              key="speak-off"
+              label="Speak off"
+              variant={chosen.speak ? 'secondary' : 'primary'}
+              onPress={() => save($, { speak: false })}
+            >
+              Off
+            </Button>
+          </Box>
+        </Box>
+
         <Box {...card}>
           <Box flexDirection="column">
             <Text weight="semibold">Screen colour</Text>

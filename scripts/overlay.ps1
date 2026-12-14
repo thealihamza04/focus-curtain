@@ -3,12 +3,13 @@
 #   -Mode gradient    : the question screen on every monitor, at once
 #   -Mode sound       : plays -Sound and exits
 #   -Mode pick        : asks for a picture file, prints its path and exits
+#   -Mode speak       : reads CLAUDE_SS_SPEECH aloud in the voice Windows has set, one speaker at a time
 # CLAUDE_SS_COLOR is the working screen's colour; CLAUDE_SS_IMAGE is 'default', 'none' or a picture's path.
 # CLAUDE_SS_SESSIONS is the folder where every session says what it is doing; the working screen lists them.
 # CLAUDE_SS_SWITCH is the shared On/Off file; while it says off, nothing is covered.
 # The title is read from CLAUDE_SS_TITLE, the question from CLAUDE_SS_QUESTION. -TestSeconds and -Snapshot are for testing.
 param(
-    [ValidateSet('screensaver', 'gradient', 'sound', 'pick')][string]$Mode = 'screensaver',
+    [ValidateSet('screensaver', 'gradient', 'sound', 'pick', 'speak')][string]$Mode = 'screensaver',
     [string]$Sound = '',
     [int]$IdleSeconds = 10,
     [int]$TestSeconds = 0,
@@ -18,6 +19,31 @@ $ErrorActionPreference = 'Stop'
 
 if ($Mode -eq 'sound') {
     (New-Object System.Media.SoundPlayer $Sound).PlaySync()
+    exit 0
+}
+
+if ($Mode -eq 'speak') {
+    Add-Type -AssemblyName System.Speech
+    # The mod stops this by leaving its read, so a line goes out four times a second.
+    $turn = New-Object System.Threading.Mutex($false, 'FocusCurtainSpeech')
+    $waited = 0
+    $has = $false
+    while (-not $has -and $waited -lt 240) {
+        try { $has = $turn.WaitOne(250) } catch [System.Threading.AbandonedMutexException] { $has = $true }
+        if (-not $has) { [Console]::WriteLine('w'); $waited++ }
+    }
+    if (-not $has) { exit 0 }
+    # No voice is chosen here: the default one is the one set in Windows.
+    $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+    $null = $voice.SpeakAsync([string]$env:CLAUDE_SS_SPEECH)
+    $spoken = 0
+    while ($voice.State -eq 'Speaking' -and $spoken -lt 2400) {
+        Start-Sleep -Milliseconds 250
+        [Console]::WriteLine('s')
+        $spoken++
+    }
+    $voice.Dispose()
+    $turn.ReleaseMutex()
     exit 0
 }
 
